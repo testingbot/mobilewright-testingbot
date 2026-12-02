@@ -752,6 +752,51 @@ export class TestingBotDriver implements MobilewrightDriver {
     await this.hub.execute(sessionId, 'mobile: pressButton', [{ name }]);
   }
 
+  /**
+   * Both UiAutomator2 and XCUITest expose `mobile: isKeyboardShown`; older
+   * driver versions only answer the legacy JSONWP endpoint.
+   */
+  async isKeyboardVisible(): Promise<boolean> {
+    const { sessionId } = this.session();
+    try {
+      return Boolean(await this.hub.execute<boolean>(sessionId, 'mobile: isKeyboardShown', []));
+    } catch (err) {
+      debug('mobile: isKeyboardShown failed (%s), trying the legacy endpoint', err);
+      return Boolean(await this.hub.get<boolean>(sessionId, '/appium/device/is_keyboard_shown'));
+    }
+  }
+
+  /**
+   * Protocol contract: a no-op when no keyboard is showing, and an error when
+   * the keyboard stays up. Appium's own hideKeyboard does neither reliably
+   * (XCUITest errors when there is nothing to hide, and may "succeed" without
+   * dismissing anything), so check visibility on both sides of the call.
+   */
+  async hideKeyboard(): Promise<void> {
+    if (!(await this.isKeyboardVisible())) return;
+    const { sessionId } = this.session();
+    let failure: unknown;
+    try {
+      await this.hub.execute(sessionId, 'mobile: hideKeyboard', []);
+    } catch (err) {
+      debug('mobile: hideKeyboard failed (%s), trying the legacy endpoint', err);
+      try {
+        await this.hub.post(sessionId, '/appium/device/hide_keyboard', {});
+      } catch (legacyErr) {
+        failure = legacyErr;
+      }
+    }
+    // The keyboard animates out; give it a moment before calling it stuck.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 250));
+      if (!(await this.isKeyboardVisible())) return;
+    }
+    throw new Error(
+      'TestingBotDriver: the software keyboard is still showing after hideKeyboard().' +
+      (failure instanceof Error ? `\n${failure.message}` : ''),
+    );
+  }
+
   // ─── MobilewrightSession: screen ───────────────────────────────
 
   async screenshot(opts?: ScreenshotOptions & { clip?: Bounds; scale?: number }): Promise<Buffer> {
