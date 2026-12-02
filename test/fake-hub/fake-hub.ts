@@ -40,6 +40,10 @@ export class FakeHub {
   installedBundleId = 'com.example.installed';
   /** Simulate an installed app whose launcher activity cannot be resolved. */
   launcherActivityMissing = false;
+  /** Whether the software keyboard is showing. */
+  keyboardShown = false;
+  /** Simulate a keyboard that `mobile: hideKeyboard` cannot dismiss. */
+  keyboardStuck = false;
   /** Extra delay (ms) before answering POST /session. */
   allocationDelay = 0;
   /** PNG served by /screenshot (defaults to a 1x1 image). */
@@ -158,6 +162,11 @@ export class FakeHub {
             ]);
           }
           if (script.includes('document.readyState')) return wd('complete');
+          if (script === 'mobile: isKeyboardShown') return wd(this.keyboardShown);
+          if (script === 'mobile: hideKeyboard') {
+            if (!this.keyboardStuck) this.keyboardShown = false;
+            return wd(null);
+          }
           const appId = String((((body as { args?: Record<string, string>[] })?.args ?? [])[0])?.['appId'] ?? '');
           if (script === 'mobile: isAppInstalled') {
             return wd(appId === this.installedBundleId);

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0 — 2026-12-02
+
+Supports mobilewright 1.0 (`@mobilewright/protocol` 1.0.0).
+
+### Added
+- `isKeyboardVisible()` and `hideKeyboard()` — required by `MobilewrightSession`
+  as of protocol 1.0.0. Routed through `mobile: isKeyboardShown` /
+  `mobile: hideKeyboard`, with the legacy `/appium/device/*` endpoints as a
+  fallback. `hideKeyboard()` is a no-op when no keyboard is showing and throws
+  when it is still up afterwards, as the protocol requires.
+
+### Changed
+- The `@mobilewright/protocol` peer range now also accepts `^1.0.0`
+  (`>=0.0.53 <0.1.0 || ^1.0.0`).
+- CI runs the floor leg on Node 20.19 and the latest-upstream legs (CI matrix
+  and nightly) on Node 22.12, mobilewright 1.x's own floor.
+
 ## 0.7.0 — 2026-11-10
 
 ### Added

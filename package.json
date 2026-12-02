@@ -42,7 +42,7 @@
     "android"
   ],
   "peerDependencies": {
-    "@mobilewright/protocol": ">=0.0.53 <0.1.0",
+    "@mobilewright/protocol": ">=0.0.53 <0.1.0 || ^1.0.0",
     "testingbot-tunnel-launcher": ">=1.1.0"
   },
   "dependencies": {

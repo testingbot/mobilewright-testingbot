@@ -2,7 +2,7 @@
 
 Run [Mobilewright](https://github.com/mobile-next/mobilewright) mobile tests on [TestingBot](https://testingbot.com)'s device cloud: real iOS/Android devices, iOS simulators and Android emulators.
 
-Requires `mobilewright >= 0.0.53` (the first release that accepts driver instances) and Node >= 20.19 — mobilewright's own floor since 0.0.56.
+Supports `mobilewright` 1.x and 0.0.x from 0.0.53 (the first release that accepts driver instances). Node >= 20.19 — mobilewright's own floor since 0.0.56; mobilewright 1.x itself needs Node >= 22.12.
 
 ## Quickstart
 
@@ -270,6 +270,7 @@ jobs:
 | taps/swipes/gestures | W3C pointer actions |
 | view hierarchy | Appium page source, mapped to mobilewright's `ViewNode` tree |
 | geolocation | Appium's platform extensions: `mobile: setGeolocation`/`mobile: resetGeolocation` (Android), `mobile: setSimulatedLocation`/`mobile: clearSimulatedLocation` (iOS) |
+| software keyboard | `mobile: isKeyboardShown` / `mobile: hideKeyboard`; `hideKeyboard()` re-checks and fails if the keyboard stays up |
 | webviews | Appium contexts (`webViewBridge`) |
 | pass/fail reporting | `PUT /v1/tests/:session` via the `TestObserver` hooks |
 | git metadata | commit/branch/author/subject from the run report → session `extra` + branch tag |
