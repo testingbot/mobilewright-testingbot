@@ -107,7 +107,7 @@ Regexes and version ranges work on both real and virtual devices: real devices r
 
 ## Sessions, naming, and reporting
 
-- By default a device slot's TestingBot session is reused across tests (fast: you pay device startup once). Sessions that hosted exactly one test are named after that test with its own pass/fail; sessions that hosted several pass only if every test on them passed (e.g. `1 of 3 tests failed. checkout › pays: ...`).
+- By default a device slot's TestingBot session is reused across tests (fast: you pay device startup once). Sessions that hosted exactly one test are named after that test with its own pass/fail; sessions that hosted several pass only if every test on them passed (e.g. `1 of 3 tests failed. checkout › pays: ...`). Each test is also listed on the session's page under **Tests in this session**, with its own verdict, error and a link to where it starts in the video (`POST /v1/tests/:id/results`, sent as each test ends; `testResults: 'off'` turns it off).
 - Set **`sessionPerTest: true`** for one session, video, and named verdict **per test** — the clearest dashboard, at the cost of device startup on every test. The session is named after the test as soon as it starts (`describe › title`, plus `(retry N)` on retries), and its verdict is reported the moment the test ends, while the session is still alive.
 - Each test in Playwright's HTML report gets a **`TestingBot`** annotation linking to the session (and its video) that test ran on.
 - Tests are matched to sessions **exactly**: `connect()`/`disconnect()` run inside the test, so the driver reads Playwright's `test.info()` there and records which test attempt ran on which session, with its outcome. The heuristic below is only the fallback when `@playwright/test` cannot be resolved from the project.
@@ -271,7 +271,7 @@ jobs:
 | `"..." is not installed on this device` | The config's `bundleId` is not the package id of the build in `apps` (check with `aapt2 dump packagename app.apk`), or a stale `bundleId`/env override is in play. |
 | `could not install "..." mid-session` | The device rejected the build: iOS simulators need a zipped `.app`, real iPhones a test-signed `.ipa`; check the app's minimum OS version too. Apps the session starts with (`apps` / `installApps`) are never installed twice. |
 | Modifier chords fail on iOS | XCUITest cannot hold modifier keys; chords are Android-only (`clearText()` handles iOS differently). |
-| Sessions show the run summary instead of a test name | The session hosted several tests; `sessionPerTest: true` gives each test its own session. |
+| Sessions show the run summary instead of a test name | The session hosted several tests: each one is listed under **Tests in this session** on its page. `sessionPerTest: true` gives each test its own session (and video) instead. |
 | An iOS project never gets a device in a mixed Android + iOS run | mobilewright's pool keeps idle slots of the other platform and the waiting test never times out. Run each platform in its own `mobilewright test --project ...` invocation, or raise `workers`. |
 | `toBeVisible()` fails on iOS for an element that is on screen | XCUITest reports elements drawn under a sibling as invisible. Set `visibility: 'bounds'`. |
 | A session shows no pass/fail at all | The driver could not tell which test ran in it and declined to guess. Run with `DEBUG=testingbot:observer` — it logs the session id and why. |
