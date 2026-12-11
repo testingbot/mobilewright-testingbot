@@ -766,7 +766,7 @@ describe('sessionPerTest against FakeHub', () => {
   });
 });
 
-function installAppCalls(hub: { requests: { path: string; body: unknown }[] }): unknown[] {
+function installAppCalls(hub: { requests: { path: string; body?: unknown }[] }): unknown[] {
   return hub.requests
     .filter((r) => r.path.endsWith('/execute/sync') && (r.body as { script?: string })?.script === 'mobile: installApp')
     .map((r) => (r.body as { args: unknown[] }).args[0]);
