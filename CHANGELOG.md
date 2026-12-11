@@ -5,6 +5,18 @@
 Fixes found by running every example in the TestingBot documentation
 against the live grid.
 
+### Added
+- **Apps from mobilewright's `installApps`.** With no driver `apps` option for
+  the platform, the session starts with the project's `installApps` (first =
+  app under test, the rest as helper apps) and reports them as installed, so
+  the app list no longer has to be declared twice.
+- **Mid-session installs.** `installApp()` with an app the session did not
+  start with uploads it (local file) and installs it through `mobile:
+  installApp`; TestingBot re-signs it on real iOS devices.
+- **`listApps()` lists installed apps**: `pm list packages -3` on Android,
+  `mobile: listApps` on real iOS, without TestingBot's own tooling. iOS
+  simulators still report the foreground app.
+
 ### Fixed
 - **`deviceId` pins never ran a test.** mobilewright's pool grants a slot only
   when `slot.deviceId === criteria.deviceId`, but the slot carried the session

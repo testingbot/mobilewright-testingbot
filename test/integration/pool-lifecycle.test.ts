@@ -166,10 +166,16 @@ describe('pool lifecycle against FakeHub', () => {
     await worker.connect({ platform: 'android', deviceId: allocated.deviceId, deviceType: 'emulator' });
     // Same build as declared: no-op instead of a mid-session install.
     await expect(worker.installApp(apkPath)).resolves.toBeUndefined();
-    // A different binary cannot be installed mid-session on TestingBot.
+    expect(installAppCalls(hub)).toEqual([]);
+    // A different binary is uploaded and installed mid-session.
     const otherPath = join(tmpdir(), 'other-app.apk');
     writeFileSync(otherPath, Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('different')]));
-    await expect(worker.installApp(otherPath)).rejects.toThrow(/cannot install .* mid-session/);
+    await worker.installApp(otherPath);
+    expect(hub.uploadCount).toBe(2);
+    expect(installAppCalls(hub)).toEqual([{ appPath: 'tb://other-app' }]);
+    // A URL is passed straight through.
+    await worker.installApp('https://example.com/builds/extra.apk');
+    expect(installAppCalls(hub)).toEqual([{ appPath: 'tb://other-app' }, { appPath: 'https://example.com/builds/extra.apk' }]);
 
     await driver.release(allocated.deviceId);
     await driver.dispose();
@@ -219,6 +225,45 @@ describe('pool lifecycle against FakeHub', () => {
     await coordinator.release(allocated.deviceId);
   });
 
+  it('starts the session with mobilewright installApps when the driver has no apps option', async () => {
+    const main = join(tmpdir(), 'ia-main.apk');
+    const helper = join(tmpdir(), 'ia-helper.apk');
+    writeFileSync(main, Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('ia-main-bytes')]));
+    writeFileSync(helper, Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('ia-helper-bytes')]));
+    const { apps: _apps, ...noApps } = driverOptions();
+    const driver = new TestingBotDriver(noApps);
+    await driver.prepare();
+    const criteria = { platform: 'android' as const, deviceType: 'emulator' as const, installApps: [main, helper] };
+    const allocated = await driver.allocate(criteria, new Set());
+    const caps = hub.liveSessions()[0]!.capabilities;
+    expect(caps['appium:app']).toBe('tb://ia-main');
+    expect(JSON.parse(String(caps['appium:otherApps']))).toEqual([expect.stringMatching(/ia-helper$/)]);
+    // Reported as installed, so mobilewright's fixture does not install them again.
+    expect((allocated as { installedApps?: string[] }).installedApps).toEqual([main, helper]);
+
+    // A worker in another process accepts them in installApp() too.
+    const worker = new TestingBotDriver(noApps);
+    await worker.connect({ platform: 'android', deviceId: allocated.deviceId, deviceType: 'emulator' });
+    await expect(worker.installApp(helper)).resolves.toBeUndefined();
+    await worker.disconnect();
+    await driver.release(allocated.deviceId);
+    await driver.dispose();
+  });
+
+  it('lists user-installed apps without TestingBot tooling', async () => {
+    const android = await coordinator.allocate({ platform: 'android', deviceType: 'emulator' }, new Set());
+    const ios = await coordinator.allocate({ platform: 'ios', deviceType: 'simulator' }, new Set());
+    const worker = new TestingBotDriver(driverOptions());
+    await worker.connect({ platform: 'android', deviceId: android.deviceId, deviceType: 'emulator' });
+    expect(await worker.listApps()).toEqual([{ bundleId: 'com.example.app' }, { bundleId: 'com.example.mock' }]);
+    await worker.disconnect();
+    await worker.connect({ platform: 'ios', deviceId: ios.deviceId, deviceType: 'simulator' });
+    expect(await worker.listApps()).toEqual([{ bundleId: 'com.example.App', name: 'Example' }]);
+    await worker.disconnect();
+    await coordinator.release(android.deviceId);
+    await coordinator.release(ios.deviceId);
+  });
+
   it('installs helper apps as appium:otherApps and accepts them from installApps', async () => {
     const main = join(tmpdir(), 'multi-main.apk');
     const helper = join(tmpdir(), 'multi-helper.apk');
@@ -244,11 +289,13 @@ describe('pool lifecycle against FakeHub', () => {
 
     const stranger = join(tmpdir(), 'multi-stranger.apk');
     writeFileSync(stranger, Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('stranger')]));
-    await expect(worker.installApp(stranger)).rejects.toThrow(/cannot install .* mid-session/);
+    await worker.installApp(stranger);
+    expect(installAppCalls(hub)).toEqual([{ appPath: 'tb://multi-stranger' }]);
 
-    // A second slot reuses the same uploads instead of re-uploading.
+    // A second slot reuses the same uploads instead of re-uploading
+    // (3 = main + helper + the stranger installed mid-session).
     const second = await driver.allocate({ platform: 'android', deviceType: 'emulator' }, new Set());
-    expect(hub.uploadCount).toBe(2);
+    expect(hub.uploadCount).toBe(3);
     expect(hub.liveSessions().map((s) => JSON.parse(String(s.capabilities['appium:otherApps']))))
       .toEqual([[expect.stringMatching(/multi-helper$/)], [expect.stringMatching(/multi-helper$/)]]);
 
@@ -718,3 +765,9 @@ describe('sessionPerTest against FakeHub', () => {
     await coordinator.dispose();
   });
 });
+
+function installAppCalls(hub: { requests: { path: string; body: unknown }[] }): unknown[] {
+  return hub.requests
+    .filter((r) => r.path.endsWith('/execute/sync') && (r.body as { script?: string })?.script === 'mobile: installApp')
+    .map((r) => (r.body as { args: unknown[] }).args[0]);
+}

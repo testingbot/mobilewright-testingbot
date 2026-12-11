@@ -41,6 +41,8 @@ export interface AppRecord {
   deviceType?: string;
   /** Uploaded app URLs: app under test first, then any otherApps. */
   urls: string[];
+  /** The configured paths/URLs those came from, for installApp() checks in workers. */
+  sources?: string[];
 }
 
 export interface RecordingRecord {
@@ -214,10 +216,17 @@ export class RunLog {
   }
 
   appUrlsFor(platform: string, deviceType: string | undefined): string[] | undefined {
+    return this.appRecordFor(platform, deviceType)?.urls;
+  }
+
+  /** The configured app sources a session for this platform/type started with. */
+  appSourcesFor(platform: string, deviceType: string | undefined): string[] {
+    return this.appRecordFor(platform, deviceType)?.sources ?? [];
+  }
+
+  private appRecordFor(platform: string, deviceType: string | undefined): AppRecord | undefined {
     const apps = this.read().filter((r): r is AppRecord => r.type === 'app');
-    return (
-      apps.find((a) => a.platform === platform && a.deviceType === deviceType) ??
-      apps.find((a) => a.platform === platform)
-    )?.urls;
+    return apps.find((a) => a.platform === platform && a.deviceType === deviceType)
+      ?? apps.find((a) => a.platform === platform);
   }
 }

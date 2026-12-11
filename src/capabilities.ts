@@ -79,8 +79,10 @@ export function buildCapabilities(
     || escape['browserName'] || escape['appium:browserName'];
   if (!startsWithSomething) {
     throw new Error(
-      'TestingBot sessions must start with an app (or a browser). Declare the app under test in ' +
-      "the driver options — new TestingBotDriver({ apps: { " +
+      'TestingBot sessions must start with an app (or a browser). List the app under test in ' +
+      "the project's installApps (use: { installApps: " +
+      (platform === 'ios' ? "'./build/App.ipa'" : "'./build/app.apk'") +
+      " }), or in the driver options — new TestingBotDriver({ apps: { " +
       (platform === 'ios'
         ? "'ios-simulator': './build/App.zip', 'ios-real': './build/App.ipa'"
         : "android: './build/app.apk'") +
