@@ -67,12 +67,16 @@ export const testingbot = {
    * `beforeEach`. In pooled mode the last test to run on a session wins.
    */
   async setName(name: string): Promise<void> {
-    await requireActive('setName()').executeScript(`tb:test-name=${oneLine(name)}`);
+    const driver = requireActive('setName()');
+    await driver.executeScript(`tb:test-name=${oneLine(name)}`);
+    driver.recordOverride({ name: oneLine(name) });
   },
 
   /** Group this session under a build on the dashboard (`tb:test-build`). */
   async setBuild(build: string): Promise<void> {
-    await requireActive('setBuild()').executeScript(`tb:test-build=${oneLine(build)}`);
+    const driver = requireActive('setBuild()');
+    await driver.executeScript(`tb:test-build=${oneLine(build)}`);
+    driver.recordOverride({ build: oneLine(build) });
   },
 
   /** Tag this session (`tb:test-tags`). */
@@ -87,7 +91,9 @@ export const testingbot = {
    */
   async setResult(passed: boolean | 'passed' | 'failed'): Promise<void> {
     const value = typeof passed === 'string' ? passed : (passed ? 'passed' : 'failed');
-    await requireActive('setResult()').executeScript(`tb:test-result=${value}`);
+    const driver = requireActive('setResult()');
+    await driver.executeScript(`tb:test-result=${value}`);
+    driver.recordOverride({ success: value === 'passed' });
   },
 
   /**
@@ -114,7 +120,13 @@ export const testingbot = {
     // '%' in the text cannot make the whole update throw server-side.
     if (info.statusMessage !== undefined) payload['status_message'] = encodeURIComponent(info.statusMessage);
     if (info.extra !== undefined) payload['extra'] = encodeURIComponent(info.extra);
-    await requireActive('updateInfo()').executeScript(`tb:test-info=${JSON.stringify(payload)}`);
+    const driver = requireActive('updateInfo()');
+    await driver.executeScript(`tb:test-info=${JSON.stringify(payload)}`);
+    driver.recordOverride({
+      ...(info.name !== undefined ? { name: oneLine(info.name) } : {}),
+      ...(info.build !== undefined ? { build: oneLine(info.build) } : {}),
+      ...(info.statusMessage !== undefined ? { statusMessage: info.statusMessage } : {}),
+    });
   },
 
   /**
