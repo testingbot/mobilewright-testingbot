@@ -1,6 +1,12 @@
 import { detectCiBuild } from './ci.js';
 
 /**
+ * Carries the identifier the coordinator generated for an anonymous
+ * `tunnel: true` to worker processes (they import the config before it exists).
+ */
+export const TUNNEL_ID_ENV = 'TESTINGBOT_MOBILEWRIGHT_TUNNEL_ID';
+
+/**
  * Which allocations an app entry applies to. Specific keys win over
  * platform-wide ones ('ios-real' beats 'ios').
  */
@@ -97,8 +103,9 @@ export interface TestingBotDriverOptions {
    * Have the driver start a TestingBot Tunnel before the run and stop it
    * afterwards, so tests can reach localhost/staging servers. Requires the
    * optional `testingbot-tunnel-launcher` package (and Java) on the machine.
-   * Pass `true`, or an object with a tunnel `identifier` and any other
-   * testingbot-tunnel-launcher options.
+   * Pass `true` (the driver generates a run-unique identifier, since the hub
+   * only routes mobile sessions through a named tunnel), or an object with a
+   * tunnel `identifier` and any other testingbot-tunnel-launcher options.
    */
   tunnel?: boolean | ({ identifier?: string } & Record<string, unknown>);
   /** Extra W3C/Appium capabilities, merged last (escape hatch). */
@@ -207,7 +214,9 @@ export function resolveOptions(options: TestingBotDriverOptions = {}): ResolvedO
     autoAcceptAlerts: options.autoAcceptAlerts,
     tabletOnly: options.tabletOnly,
     phoneOnly: options.phoneOnly,
-    tunnelIdentifier: options.tunnelIdentifier ?? (typeof options.tunnel === 'object' ? options.tunnel.identifier : undefined),
+    tunnelIdentifier: options.tunnelIdentifier
+      ?? (typeof options.tunnel === 'object' ? options.tunnel.identifier : undefined)
+      ?? (options.tunnel ? process.env[TUNNEL_ID_ENV] : undefined),
     tunnel: options.tunnel === true ? {} : (options.tunnel || false),
     capabilities: options.capabilities ?? {},
     tbOptions: options.tbOptions ?? {},

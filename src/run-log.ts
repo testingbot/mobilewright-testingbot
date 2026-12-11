@@ -8,10 +8,15 @@ import type { AttemptOutcome } from './test-info.js';
  * Tiny JSONL file shared between the coordinator process (allocator half,
  * observer) and worker processes (session half) of one mobilewright run —
  * needed by sessionPerTest, where workers create WebDriver sessions the
- * coordinator never sees but the observer must still report on. Keyed by
- * cwd, since all processes of a run share it; the coordinator truncates the
- * file in prepare() so stale entries from a previous run cannot leak in.
+ * coordinator never sees but the observer must still report on. Keyed by the
+ * run id the coordinator puts in RUN_ID_ENV in prepare() — worker processes
+ * inherit it — so two runs started from the same directory at the same time
+ * never read each other's records. Before prepare() (and in processes that
+ * never see the variable) it falls back to the cwd.
  */
+
+/** Environment variable carrying this run's id from the coordinator to workers. */
+export const RUN_ID_ENV = 'TESTINGBOT_MOBILEWRIGHT_RUN_ID';
 
 export interface SessionRecord {
   type: 'session';
@@ -58,9 +63,36 @@ export interface SlotRecord {
   deviceType?: string;
   osVersion?: string;
   deviceNamePattern?: string;
+  /** A `deviceId` pin from the config: rotated sessions pin the same device. */
+  pinnedDeviceId?: string;
 }
 
-type Record_ = SessionRecord | AppRecord | RecordingRecord | SlotRecord;
+/**
+ * Maps a pool device id that is not a WebDriver session id (a `deviceId` pin,
+ * where the pool must see the catalog id it matches slots on) to the session.
+ */
+export interface AliasRecord {
+  type: 'alias';
+  poolDeviceId: string;
+  sessionId: string;
+}
+
+/**
+ * Values a test set explicitly with testingbot.setName/setBuild/setResult/
+ * updateInfo. They win over what the observer would report at run end.
+ */
+export interface OverrideRecord {
+  type: 'override';
+  sessionId: string;
+  name?: string;
+  build?: string;
+  success?: boolean;
+  statusMessage?: string;
+}
+
+export type SessionOverride = Omit<OverrideRecord, 'type' | 'sessionId'>;
+
+type Record_ = SessionRecord | AppRecord | RecordingRecord | SlotRecord | AliasRecord | OverrideRecord;
 
 export interface MergedSession {
   sessionId: string;
@@ -77,11 +109,18 @@ export interface MergedSession {
 }
 
 export class RunLog {
-  readonly path: string;
+  /**
+   * @param dir directory for the run file
+   * @param key fixed key (tests); by default the run id from RUN_ID_ENV, or the
+   *   cwd before the coordinator has set one. Resolved on every access, so an
+   *   instance created at config import follows the id set later in prepare().
+   */
+  constructor(private readonly dir: string = tmpdir(), private readonly key?: string) {}
 
-  constructor(dir: string = tmpdir(), key: string = process.cwd()) {
+  get path(): string {
+    const key = this.key ?? process.env[RUN_ID_ENV] ?? process.cwd();
     const hash = createHash('sha256').update(key).digest('hex').slice(0, 12);
-    this.path = join(dir, `testingbot-mobilewright-${hash}.jsonl`);
+    return join(this.dir, `testingbot-mobilewright-${hash}.jsonl`);
   }
 
   truncate(): void {
@@ -150,6 +189,24 @@ export class RunLog {
 
   recordings(): RecordingRecord[] {
     return this.read().filter((r): r is RecordingRecord => r.type === 'recording');
+  }
+
+  /** The WebDriver session behind a pool device id (the id itself when not aliased). */
+  sessionFor(poolDeviceId: string): string {
+    const aliases = this.read().filter((r): r is AliasRecord => r.type === 'alias' && r.poolDeviceId === poolDeviceId);
+    return aliases.at(-1)?.sessionId ?? poolDeviceId;
+  }
+
+  /** Explicit per-session values, later calls winning field by field. */
+  overrides(): Map<string, SessionOverride> {
+    const out = new Map<string, SessionOverride>();
+    for (const r of this.read()) {
+      if (r.type !== 'override') continue;
+      const { type: _type, sessionId, ...fields } = r;
+      const defined = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+      out.set(sessionId, { ...out.get(sessionId), ...defined });
+    }
+    return out;
   }
 
   slotFor(deviceId: string): SlotRecord | undefined {

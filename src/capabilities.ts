@@ -65,8 +65,11 @@ export function buildCapabilities(
   const [appUrl, ...otherApps] = appUrls;
   if (appUrl) caps['appium:app'] = appUrl;
   // TestingBot installs these alongside the app under test (and re-signs them
-  // for real iOS devices).
-  if (otherApps.length) caps['appium:otherApps'] = otherApps;
+  // for real iOS devices, which needs the array). UiAutomator2 only accepts a
+  // string: one path, or a JSON array of them.
+  if (otherApps.length) {
+    caps['appium:otherApps'] = platform === 'android' ? JSON.stringify(otherApps) : otherApps;
+  }
 
   // TestingBot has no app-less sessions: every session must start with an
   // app or a browser. Fail here with guidance instead of a cryptic hub error.

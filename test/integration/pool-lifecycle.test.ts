@@ -175,6 +175,50 @@ describe('pool lifecycle against FakeHub', () => {
     await driver.dispose();
   });
 
+  it('pins a deviceId slot under the catalog id the pool matches on', async () => {
+    await coordinator.prepare();
+    const allocated = await coordinator.allocate({ platform: 'android', deviceId: '1' }, new Set());
+    // mobilewright's pool grants a slot only when slot.deviceId === criteria.deviceId.
+    expect(allocated.deviceId).toBe('1');
+    const [session] = hub.liveSessions();
+    expect(session!.capabilities['appium:deviceName']).toBe('Pixel 8');
+    expect((session!.capabilities['tb:options'] as Record<string, unknown>)['realDevice']).toBe(true);
+
+    // A second slot for the same physical device waits for the pool instead
+    // of queueing at the hub behind this run's own session.
+    await expect(coordinator.allocate({ platform: 'android', deviceId: '1' }, new Set()))
+      .rejects.toBeInstanceOf(NoDeviceAvailableError);
+
+    // A worker connects by the pool id and lands on the session behind it.
+    const worker = new TestingBotDriver(driverOptions());
+    await worker.connect({ platform: 'android', deviceId: '1' });
+    const { testingbot } = await import('../../src/session-commands.js');
+    expect(testingbot.sessionId()).toBe(session!.id);
+    await worker.disconnect();
+
+    await coordinator.release('1');
+    expect(hub.liveSessions()).toHaveLength(0);
+  });
+
+  it('opens URLs on Android with a VIEW intent instead of a package-less deepLink', async () => {
+    const allocated = await coordinator.allocate({ platform: 'android', deviceType: 'emulator' }, new Set());
+    const worker = new TestingBotDriver(driverOptions());
+    await worker.connect({ platform: 'android', deviceId: allocated.deviceId, deviceType: 'emulator' });
+    const url = "http://local.testingbot.com:3000/?a=1&b='x'";
+    await worker.openUrl(url);
+    const shell = hub.requests
+      .filter((r) => r.path.endsWith('/execute/sync'))
+      .map((r) => r.body as { script: string; args: { command: string; args: string[] }[] })
+      .find((b) => b.script === 'mobile: shell');
+    // adb joins shell args with spaces, so the URL travels single-quoted.
+    expect(shell!.args[0]).toEqual({
+      command: 'am',
+      args: ['start', '-a', 'android.intent.action.VIEW', '-d', `'${url.replace(/'/g, `'\\''`)}'`],
+    });
+    await worker.disconnect();
+    await coordinator.release(allocated.deviceId);
+  });
+
   it('installs helper apps as appium:otherApps and accepts them from installApps', async () => {
     const main = join(tmpdir(), 'multi-main.apk');
     const helper = join(tmpdir(), 'multi-helper.apk');
@@ -187,7 +231,9 @@ describe('pool lifecycle against FakeHub', () => {
     expect(hub.uploadCount).toBe(2); // both binaries uploaded once
     const caps = hub.liveSessions()[0]!.capabilities;
     expect(caps['appium:app']).toBe('tb://multi-main');       // first entry = app under test
-    expect(caps['appium:otherApps']).toEqual(['tb://multi-helper']);
+    // UiAutomator2 takes otherApps as a JSON string, and the hub resolves tb://
+    // only for appium:app — helpers go out as storage download URLs.
+    expect(JSON.parse(String(caps['appium:otherApps']))).toEqual([expect.stringMatching(/\/apps\/multi-helper$/)]);
 
     // mobilewright calls installApp for every installApps entry — each of the
     // declared apps must be accepted as already installed.
@@ -203,8 +249,8 @@ describe('pool lifecycle against FakeHub', () => {
     // A second slot reuses the same uploads instead of re-uploading.
     const second = await driver.allocate({ platform: 'android', deviceType: 'emulator' }, new Set());
     expect(hub.uploadCount).toBe(2);
-    expect(hub.liveSessions().map((s) => s.capabilities['appium:otherApps']))
-      .toEqual([['tb://multi-helper'], ['tb://multi-helper']]);
+    expect(hub.liveSessions().map((s) => JSON.parse(String(s.capabilities['appium:otherApps']))))
+      .toEqual([[expect.stringMatching(/multi-helper$/)], [expect.stringMatching(/multi-helper$/)]]);
 
     await driver.release(allocated.deviceId);
     await driver.release(second.deviceId);
@@ -666,7 +712,7 @@ describe('sessionPerTest against FakeHub', () => {
     expect(hub.uploadCount).toBe(2); // still just the two original uploads
     const fresh = hub.liveSessions()[0]!.capabilities;
     expect(fresh['appium:app']).toBe('tb://rot-main');
-    expect(fresh['appium:otherApps']).toEqual(['tb://rot-helper']);
+    expect(JSON.parse(String(fresh['appium:otherApps']))).toEqual([expect.stringMatching(/\/apps\/rot-helper$/)]);
 
     await worker.disconnect();
     await coordinator.dispose();
