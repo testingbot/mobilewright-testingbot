@@ -125,6 +125,12 @@ const IOS_BUTTON_NAMES: Partial<Record<HardwareButton, string>> = {
 };
 
 /**
+ * Allocation criteria with the app list mobilewright 1.x passes to allocate()
+ * (`installApps`); declared locally so the driver still builds against 0.0.x.
+ */
+type AppCriteria = Pick<AllocationCriteria, 'platform' | 'deviceType'> & { installApps?: string[] };
+
+/**
  * Mobilewright driver for TestingBot's device cloud.
  *
  * The WebDriver session is the allocation: `allocate()` creates an Appium
@@ -283,12 +289,17 @@ export class TestingBotDriver implements MobilewrightDriver {
 
     // TestingBot sessions must start with an app — resolve and upload the
     // configured one now so it can ride along in the allocation caps.
-    const appUrls = await this.resolveAppUrls(criteria);
-    if (appUrls.length && this.options.sessionPerTest && criteria.platform) {
+    const appSources = this.appSourcesFor(criteria);
+    const appUrls = await this.resolveAppUrls(criteria, appSources);
+    if (appUrls.length && criteria.platform) {
       // Workers rotating sessions per test reuse these uploads instead of
-      // re-uploading the binaries once per worker process.
-      this.runLog.append({ type: 'app', platform: criteria.platform, deviceType: criteria.deviceType, urls: appUrls });
+      // re-uploading the binaries, and installApp() in any worker accepts the
+      // apps the session started with.
+      this.runLog.append({ type: 'app', platform: criteria.platform, deviceType: criteria.deviceType, urls: appUrls, sources: appSources });
     }
+    // Apps taken from mobilewright's installApps are installed with the
+    // session; reporting them keeps the fixture from installing them again.
+    const installedApps = ((criteria as AppCriteria).installApps ?? []).filter((app) => appSources.includes(app));
 
     const capabilities = buildCapabilities(criteria, this.options, pinned, appUrls);
     debug('allocating: %o', { ...capabilities.alwaysMatch, 'tb:options': '[redacted]' });
@@ -379,6 +390,7 @@ export class TestingBotDriver implements MobilewrightDriver {
       model: session.deviceName,
       osVersion: session.osVersion,
       type: criteria.deviceType,
+      ...(installedApps.length ? { installedApps } : {}),
     };
   }
 
@@ -521,9 +533,12 @@ export class TestingBotDriver implements MobilewrightDriver {
    * are uploaded (tb://). Helper apps (every entry after the first) become
    * download URLs, because the hub resolves tb:// only for the app under test.
    */
-  private async resolveAppUrls(criteria: Pick<AllocationCriteria, 'platform' | 'deviceType'>): Promise<string[]> {
+  private async resolveAppUrls(
+    criteria: AppCriteria,
+    sources: string[] = this.appSourcesFor(criteria),
+  ): Promise<string[]> {
     const urls: string[] = [];
-    for (const [index, app] of appsForCriteria(criteria, this.options.apps).entries()) {
+    for (const [index, app] of sources.entries()) {
       let url = isRemoteApp(app) ? app : (await this.storage.ensureUploaded(app, criteria.deviceType)).app_url;
       if (index > 0 && url.startsWith('tb://')) {
         const entry = await this.api.getStorageEntry(url);
@@ -533,6 +548,16 @@ export class TestingBotDriver implements MobilewrightDriver {
       urls.push(url);
     }
     return urls;
+  }
+
+  /**
+   * The apps a session starts with: the driver's `apps` option for this
+   * platform/device type, else mobilewright's own `installApps` (first entry =
+   * app under test, the rest install alongside it).
+   */
+  private appSourcesFor(criteria: AppCriteria): string[] {
+    const configured = appsForCriteria(criteria, this.options.apps);
+    return configured.length ? configured : (criteria.installApps ?? []).filter(Boolean);
   }
 
   /**
@@ -1017,9 +1042,26 @@ export class TestingBotDriver implements MobilewrightDriver {
     await this.hub.execute(sessionId, 'mobile: clearApp', [{ appId: bundleId, bundleId }]);
   }
 
+  /**
+   * User-installed apps: `pm list packages -3` on Android, XCUITest's
+   * `mobile: listApps` on iOS. Falls back to the foreground app when the
+   * device does not allow either.
+   */
   async listApps(): Promise<AppInfo[]> {
-    // TestingBot has no app-enumeration channel; the foreground app is the
-    // only one that can be reported reliably (documented limitation).
+    const { sessionId, platform } = this.session();
+    try {
+      if (platform === 'android') {
+        const out = await this.hub.execute<string>(sessionId, 'mobile: shell', [{ command: 'pm', args: ['list', 'packages', '-3'] }]);
+        const apps = parsePmPackages(String(out ?? ''));
+        if (apps.length) return apps;
+      } else {
+        const out = await this.hub.execute<Record<string, Record<string, unknown>>>(sessionId, 'mobile: listApps', [{ applicationType: 'User' }]);
+        const apps = parseIosApps(out);
+        if (apps.length) return apps;
+      }
+    } catch (err) {
+      debug('listing apps failed (%s), reporting the foreground app only', err);
+    }
     try {
       return [await this.getForegroundApp()];
     } catch {
@@ -1043,30 +1085,39 @@ export class TestingBotDriver implements MobilewrightDriver {
     }
   }
 
+  /**
+   * Install an app into the running session. Apps the session started with
+   * (driver `apps` / mobilewright `installApps`) are already there and are
+   * skipped. Anything else goes through Appium's `mobile: installApp`: a local
+   * file is uploaded to TestingBot storage first, and the TestingBot VM
+   * downloads the `tb://` or `https://` URL (and re-signs it on real iOS).
+   */
   async installApp(path: string): Promise<void> {
-    // TestingBot has no mid-session install: the app was already installed
-    // at allocation time via appium:app (declared in the driver's `apps`
-    // option). This call only verifies the request matches that app.
     const session = this.session();
-    const declared = appsForCriteria(
-      { platform: session.platform, deviceType: session.deviceType },
-      this.options.apps,
-    );
+    const declared = [...new Set([
+      ...appsForCriteria({ platform: session.platform, deviceType: session.deviceType }, this.options.apps),
+      ...this.runLog.appSourcesFor(session.platform, session.deviceType),
+    ])];
     for (const app of declared) {
-      if (isRemoteApp(app) || await sameFileContents(app, path)) {
-        debug('installApp(%s): already installed at allocation via appium:app/otherApps, skipping', path);
+      if (app === path || (!isRemoteApp(app) && !isRemoteApp(path) && await sameFileContents(app, path))) {
+        debug('installApp(%s): installed with the session, skipping', path);
         return;
       }
     }
-    throw new Error(
-      `TestingBotDriver cannot install "${path}" mid-session: TestingBot sessions start with the ` +
-      "apps declared in the driver's `apps` option and support no later installs. " +
-      (declared.length
-        ? `The session was started with ${declared.map((a) => `"${a}"`).join(', ')} instead — list every app ` +
-          'you install in both `installApps` and the driver\'s `apps` option (first entry = app under test).'
-        : "Declare it when constructing the driver: new TestingBotDriver({ apps: { " +
-          `'${session.platform}${session.deviceType ? `-${session.deviceType}` : ''}': '${path}' } }).`),
-    );
+    const url = isRemoteApp(path) ? path : (await this.storage.ensureUploaded(path, session.deviceType)).app_url;
+    debug('installApp(%s): installing %s mid-session', path, url);
+    try {
+      await this.hub.execute(session.sessionId, 'mobile: installApp', [{ appPath: url }]);
+    } catch (err) {
+      throw new Error(
+        `TestingBot could not install "${path}" mid-session: ${err instanceof Error ? err.message : String(err)}` +
+        (session.platform === 'ios'
+          ? (session.deviceType === 'simulator'
+              ? ' (iOS simulators need a simulator build: a zipped .app)'
+              : ' (real iPhones need a device build: an .ipa)')
+          : ''),
+      );
+    }
   }
 
   async uninstallApp(bundleId: string): Promise<void> {
@@ -1242,4 +1293,27 @@ function findFocused(nodes: ViewNode[]): ViewNode | undefined {
 /** Single-quote a value for the device shell (adb joins shell args with spaces). */
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Packages TestingBot's own tooling installs on Android devices. */
+const ANDROID_INFRA_PACKAGES = [/^io\.appium\./, /^com\.testingbot\./, /^jp\.co\.cyberagent\.stf/];
+
+/** `pm list packages` output ("package:com.example\n...") as AppInfo, without our tooling. */
+export function parsePmPackages(output: string): AppInfo[] {
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^package:/, ''))
+    .filter((id) => id && !ANDROID_INFRA_PACKAGES.some((re) => re.test(id)))
+    .map((bundleId) => ({ bundleId }));
+}
+
+/** XCUITest `mobile: listApps` result (bundle id -> Info.plist keys) as AppInfo. */
+export function parseIosApps(result: Record<string, Record<string, unknown>> | null | undefined): AppInfo[] {
+  if (!result || typeof result !== 'object') return [];
+  return Object.entries(result)
+    .filter(([bundleId]) => !/^com\.facebook\.WebDriverAgent|^com\.testingbot\.|^testingbot\.|\.xctrunner$/.test(bundleId))
+    .map(([bundleId, info]) => {
+      const name = info?.['CFBundleDisplayName'] ?? info?.['CFBundleName'];
+      return typeof name === 'string' && name ? { bundleId, name } : { bundleId };
+    });
 }
