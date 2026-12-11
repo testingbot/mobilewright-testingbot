@@ -430,6 +430,63 @@ describe('sessionPerTest against FakeHub', () => {
     expect(hub.testUpdates.get(fresh.id)).toMatchObject({ 'test[success]': '1' });
   });
 
+  it('lists each test of a pooled session as a session result', async () => {
+    let current: CurrentTestInfo | undefined;
+    setPlaywrightTestForTesting({ test: { info: () => { if (!current) throw new Error('no test'); return current; } } });
+    const testInfo = (title: string, retry = 0): CurrentTestInfo => ({
+      testId: title, title, titlePath: ['f.test.ts', 'cart', title], retry, expectedStatus: 'passed', errors: [],
+      annotations: [], project: { name: 'ios' },
+    });
+    try {
+      const coordinator = new TestingBotDriver({ ...options(), sessionPerTest: false });
+      await coordinator.prepare();
+      const allocated = await coordinator.allocate({ platform: 'ios', deviceType: 'simulator' }, new Set());
+      const worker = new TestingBotDriver({ ...options(), sessionPerTest: false });
+
+      current = testInfo('adds');
+      await worker.connect({ platform: 'ios', deviceId: allocated.deviceId, deviceType: 'simulator' });
+      current.status = 'passed';
+      await worker.disconnect();
+
+      current = testInfo('pays', 1);
+      await worker.connect({ platform: 'ios', deviceId: allocated.deviceId, deviceType: 'simulator' });
+      current.status = 'failed';
+      current.errors = [{ message: 'Error: Pay now never appeared' }];
+      await worker.disconnect();
+
+      const results = hub.sessionResults.get(allocated.deviceId)!;
+      expect(results.map((r) => [r['name'], r['status'], r['retry'], r['status_message']])).toEqual([
+        ['cart › adds', 'passed', '0', undefined],
+        ['cart › pays (retry 1)', 'failed', '1', 'Error: Pay now never appeared'],
+      ]);
+      expect(Number(results[0]!['duration_ms'])).toBeGreaterThanOrEqual(0);
+      await coordinator.release(allocated.deviceId);
+    } finally {
+      setPlaywrightTestForTesting(undefined);
+    }
+  });
+
+  it('stops reporting session results to a server without the endpoint', async () => {
+    hub.sessionResultsSupported = false;
+    let current: CurrentTestInfo | undefined;
+    setPlaywrightTestForTesting({ test: { info: () => { if (!current) throw new Error('no test'); return current; } } });
+    try {
+      const coordinator = new TestingBotDriver({ ...options(), sessionPerTest: false });
+      await coordinator.prepare();
+      const allocated = await coordinator.allocate({ platform: 'ios', deviceType: 'simulator' }, new Set());
+      const worker = new TestingBotDriver({ ...options(), sessionPerTest: false });
+      for (const title of ['one', 'two']) {
+        current = { testId: title, title, titlePath: ['f', title], retry: 0, expectedStatus: 'passed', errors: [], annotations: [], project: { name: 'ios' }, status: 'passed' };
+        await worker.connect({ platform: 'ios', deviceId: allocated.deviceId, deviceType: 'simulator' });
+        await worker.disconnect();
+      }
+      expect(hub.requests.filter((r) => r.path.endsWith('/results'))).toHaveLength(1);
+      await coordinator.release(allocated.deviceId);
+    } finally {
+      setPlaywrightTestForTesting(undefined);
+    }
+  });
+
   it('names, annotates and reports each rotated session from test.info()', async () => {
     let current: CurrentTestInfo | undefined;
     setPlaywrightTestForTesting({ test: { info: () => { if (!current) throw new Error('no test'); return current; } } });
@@ -766,7 +823,7 @@ describe('sessionPerTest against FakeHub', () => {
   });
 });
 
-function installAppCalls(hub: { requests: { path: string; body: unknown }[] }): unknown[] {
+function installAppCalls(hub: { requests: { path: string; body?: unknown }[] }): unknown[] {
   return hub.requests
     .filter((r) => r.path.endsWith('/execute/sync') && (r.body as { script?: string })?.script === 'mobile: installApp')
     .map((r) => (r.body as { args: unknown[] }).args[0]);

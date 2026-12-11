@@ -32,6 +32,10 @@ export class FakeHub {
   readonly testUpdates = new Map<string, Record<string, string | string[]>>();
   /** When > 0, POST /session fails this many times with a busy message. */
   busyCount = 0;
+  /** POST /v1/tests/:id/results bodies, per session. */
+  readonly sessionResults = new Map<string, Record<string, string>[]>();
+  /** false = answer POST /v1/tests/:id/results like a server without it. */
+  sessionResultsSupported = true;
   /** Number of app binaries uploaded to /v1/storage. */
   uploadCount = 0;
   /** Storage keys handed out, in upload order. */
@@ -269,6 +273,15 @@ export class FakeHub {
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(Buffer.from(`fake-mp4-bytes-for-${videoMatch[1]}`));
       return;
+    }
+    const resultsMatch = path.match(/^\/v1\/tests\/([^/]+)\/results$/);
+    if (resultsMatch && method === 'POST') {
+      // Today's production has no such route: Grape's bare 404.
+      if (!this.sessionResultsSupported) return rest({ error: 'Not Found' }, 404);
+      const list = this.sessionResults.get(resultsMatch[1]!) ?? [];
+      list.push(body as Record<string, string>);
+      this.sessionResults.set(resultsMatch[1]!, list);
+      return rest({ success: true, result: { id: list.length } }, 201);
     }
     const testMatch = path.match(/^\/v1\/tests\/([^/]+)(\/stop)?$/);
     if (testMatch) {

@@ -63,6 +63,15 @@ export interface TestDetails {
 }
 
 /** Client for api.testingbot.com/v1 (HTTP Basic auth with key:secret). */
+/** One test attempt inside a pooled session. */
+export interface SessionResult {
+  name: string;
+  status: 'passed' | 'failed' | 'skipped';
+  statusMessage?: string;
+  durationMs: number;
+  retry: number;
+}
+
 export class RestApiClient {
   private readonly apiUrl: string;
   private readonly auth: string;
@@ -134,6 +143,21 @@ export class RestApiClient {
 
   async getTest(sessionId: string): Promise<TestDetails> {
     return await this.request('GET', `/tests/${sessionId}`) as TestDetails;
+  }
+
+  /**
+   * Record one test that ran inside a pooled session (POST /v1/tests/:id/results).
+   * The server stamps the end time and derives the start from durationMs.
+   */
+  async reportSessionResult(sessionId: string, result: SessionResult): Promise<void> {
+    const body = new URLSearchParams({
+      name: result.name,
+      status: result.status,
+      duration_ms: String(Math.max(0, Math.round(result.durationMs))),
+      retry: String(result.retry),
+    });
+    if (result.statusMessage) body.set('status_message', result.statusMessage.slice(0, 10_000));
+    await this.request('POST', `/tests/${sessionId}/results`, body);
   }
 
   /** Force-stop a running session (fallback when DELETE /session fails). */
