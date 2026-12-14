@@ -163,6 +163,17 @@ export class FakeHub {
           }
           if (script.includes('document.readyState')) return wd('complete');
           if (script === 'mobile: isKeyboardShown') return wd(this.keyboardShown);
+          const firstArg = (((body as { args?: Record<string, unknown>[] })?.args ?? [])[0]) ?? {};
+          if (script === 'mobile: shell' && firstArg['command'] === 'pm' && (firstArg['args'] as string[]).join(' ') === 'list packages -3') {
+            return wd('package:com.example.app\npackage:io.appium.settings\npackage:com.example.mock\n');
+          }
+          if (script === 'mobile: listApps') {
+            return wd({
+              'com.example.App': { CFBundleName: 'App', CFBundleDisplayName: 'Example' },
+              'com.facebook.WebDriverAgentRunner.xctrunner': { CFBundleName: 'WebDriverAgentRunner-Runner' },
+              'testingbot.testingbotUITests.xctrunner': { CFBundleName: 'TestingBot' },
+            });
+          }
           if (script === 'mobile: hideKeyboard') {
             if (!this.keyboardStuck) this.keyboardShown = false;
             return wd(null);

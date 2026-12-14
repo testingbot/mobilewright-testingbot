@@ -55,6 +55,20 @@ export default defineConfig({
 });
 ```
 
+With mobilewright 1.x you can skip the driver's `apps` option and list the app in each
+project's `installApps` instead (first entry = app under test, the rest install alongside it):
+
+```ts
+driver: new TestingBotDriver(),
+projects: [
+  { name: 'android', use: { platform: 'android', deviceType: 'emulator', installApps: './build/app.apk' } },
+  { name: 'ios', use: { platform: 'ios', deviceType: 'real', installApps: './build/app.ipa' } },
+],
+```
+
+The session starts with those apps installed, and mobilewright does not install them again.
+When both are set, the driver's `apps` option wins.
+
 `testingbotDriver({ ... })` is exported as an equivalent spelling of
 `new TestingBotDriver({ ... })`, if you prefer the config file to read as configuration.
 
@@ -106,7 +120,7 @@ Regexes and version ranges work on both real and virtual devices: real devices r
 
 ```ts
 new TestingBotDriver({
-  apps: { android: './build/app.apk' }, // app under test, most specific key wins
+  apps: { android: './build/app.apk' }, // app under test (else the project's installApps), most specific key wins
                                         // ('ios-real' beats 'ios'); tb:// URLs allowed.
                                         // Array = app under test first, helper apps after:
                                         //   android: ['./app.apk', './mock-server.apk']
@@ -249,13 +263,13 @@ jobs:
 | Symptom | Cause / fix |
 | --- | --- |
 | `TestingBot credentials are missing` | Set `TESTINGBOT_KEY` / `TESTINGBOT_SECRET`, or pass `{ key, secret }`. |
-| `TestingBot sessions must start with an app` | Declare the app in the driver's `apps` option (per platform / device type). |
+| `TestingBot sessions must start with an app` | List the app in the project's `installApps`, or in the driver's `apps` option (per platform / device type). |
 | `No TestingBot real device matches ...` / `No TestingBot simulator matches ...` | The criteria matched nothing in the catalog — check [available devices](https://testingbot.com/support/devices), loosen `osVersion`/`deviceName`. |
 | Allocation waits for minutes | The matching device is busy; TestingBot queues the session until it frees up (bounded by `allocationTimeout`). |
 | `device allocation timed out` (mobilewright 1.x) / `Test timeout ... while setting up "device"` (0.0.x) | More `workers` than your plan's parallel limit: TestingBot queues up to 2× the limit server-side and the rest wait for a free slot. The driver warns with your plan's number — set `workers` to at most that, or raise `use.allocationTimeout` (1.x, default 15 min) / the test `timeout` (0.0.x). |
 | `... is a simulator-only build and cannot be installed on a real device` | Build a test-signed `.ipa` for `deviceType: 'real'` projects. |
 | `"..." is not installed on this device` | The config's `bundleId` is not the package id of the build in `apps` (check with `aapt2 dump packagename app.apk`), or a stale `bundleId`/env override is in play. |
-| `cannot install "..." mid-session` | TestingBot has no mid-session installs — every app in `installApps` must also be listed in the driver's `apps` option (first entry = app under test, the rest install as helper apps). |
+| `could not install "..." mid-session` | The device rejected the build: iOS simulators need a zipped `.app`, real iPhones a test-signed `.ipa`; check the app's minimum OS version too. Apps the session starts with (`apps` / `installApps`) are never installed twice. |
 | Modifier chords fail on iOS | XCUITest cannot hold modifier keys; chords are Android-only (`clearText()` handles iOS differently). |
 | Sessions show the run summary instead of a test name | The session hosted several tests; `sessionPerTest: true` gives each test its own session. |
 | An iOS project never gets a device in a mixed Android + iOS run | mobilewright's pool keeps idle slots of the other platform and the waiting test never times out. Run each platform in its own `mobilewright test --project ...` invocation, or raise `workers`. |
@@ -268,7 +282,7 @@ jobs:
 | mobilewright concept | TestingBot implementation |
 | --- | --- |
 | device allocation | Appium session on `hub.testingbot.com` (the session UUID is the device id); busy devices queue server-side |
-| app install | uploaded to TestingBot storage at allocation time and passed as `appium:app`, helper apps as `appium:otherApps` (re-signed automatically for real iOS) — no mid-session installs |
+| app install | uploaded to TestingBot storage at allocation time and passed as `appium:app`, helper apps as `appium:otherApps` (re-signed automatically for real iOS); later `installApp()` calls upload the file and use `mobile: installApp` (re-signed on real iOS too) |
 | taps/swipes/gestures | W3C pointer actions |
 | view hierarchy | Appium page source, mapped to mobilewright's `ViewNode` tree |
 | geolocation | Appium's platform extensions: `mobile: setGeolocation`/`mobile: resetGeolocation` (Android), `mobile: setSimulatedLocation`/`mobile: clearSimulatedLocation` (iOS) |
@@ -283,7 +297,7 @@ jobs:
 - One TestingBot session may host several mobilewright tests unless `sessionPerTest: true`; a multi-test session keeps one name and fails if any test on it failed.
 - **Run Android and iOS projects in separate invocations** (`--project android`, then `--project ios`) unless `workers` exceeds the number of projects. mobilewright's device pool never evicts an idle slot of one platform to make room for the other, so with every slot holding an Android session an iOS test waits indefinitely (mobilewright 1.1 starts the allocation timeout only once an allocation begins). With the default `workers: 1`, any config mixing platforms hits this.
 - Modifier key chords (driver-level `pressKeys(['ctrl+a'])`, not exposed by mobilewright 1.x's public API) work on Android only — XCUITest cannot hold modifier keys.
-- `pressButton` on iOS supports `HOME`, `VOLUME_UP`, `VOLUME_DOWN` (real devices only — simulators reject the volume buttons), and `BACK` (performed as the system left-edge swipe, so `screen.goBack()` works in navigation stacks); `listApps()` reports the foreground app only.
+- `pressButton` on iOS supports `HOME`, `VOLUME_UP`, `VOLUME_DOWN` (real devices only — simulators reject the volume buttons), and `BACK` (performed as the system left-edge swipe, so `screen.goBack()` works in navigation stacks); `listApps()` reports the user-installed apps on Android and real iOS devices (`pm list packages -3` / XCUITest `mobile: listApps`, without TestingBot's own tooling) and the foreground app on iOS simulators.
 - Screenshots are always PNG. `locator.screenshot()` is cropped to the element and `screenshot({ scale })` downscales. `applyDeviceSettings` turns Android animations off best-effort via `mobile: shell` (a no-op on iOS).
 - `setGeolocation` needs the platform driver's location extension to be available: emulators and simulators always are, real devices depend on the OS version TestingBot's Appium build supports (iOS 17+ for XCUITest).
 - `setFoldState` (protocol 0.0.62) throws: Appium has no hinge control for TestingBot's foldables.
