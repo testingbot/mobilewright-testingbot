@@ -44,3 +44,45 @@ describe('RunLog.sessions', () => {
     expect(log.sessions()).toEqual([]);
   });
 });
+
+describe('RunLog aliases and overrides', () => {
+  it('maps a pinned pool device id to its session, latest alias winning', () => {
+    const log = runLog();
+    expect(log.sessionFor('sess-uuid')).toBe('sess-uuid'); // unaliased ids are sessions
+    log.append({ type: 'alias', poolDeviceId: '29', sessionId: 'first' });
+    log.append({ type: 'alias', poolDeviceId: '29', sessionId: 'second' });
+    expect(log.sessionFor('29')).toBe('second');
+  });
+
+  it('merges explicit overrides per session, later calls winning field by field', () => {
+    const log = runLog();
+    log.append({ type: 'override', sessionId: 's1', name: 'one', success: false });
+    log.append({ type: 'override', sessionId: 's1', name: 'two' });
+    log.append({ type: 'override', sessionId: 's2', build: 'b' });
+    expect(log.overrides()).toEqual(new Map([
+      ['s1', { name: 'two', success: false }],
+      ['s2', { build: 'b' }],
+    ]));
+  });
+});
+
+describe('RunLog run key', () => {
+  it('keys the file by the run id once the coordinator sets one', async () => {
+    const { RUN_ID_ENV } = await import('../../src/run-log.js');
+    const dir = mkdtempSync(join(tmpdir(), 'tb-run-key-'));
+    const previous = process.env[RUN_ID_ENV];
+    try {
+      delete process.env[RUN_ID_ENV];
+      const log = new RunLog(dir);
+      const cwdPath = log.path;
+      process.env[RUN_ID_ENV] = 'run-a';
+      const runA = log.path;
+      process.env[RUN_ID_ENV] = 'run-b';
+      // Two runs from one directory get separate files.
+      expect(new Set([cwdPath, runA, log.path]).size).toBe(3);
+    } finally {
+      if (previous === undefined) delete process.env[RUN_ID_ENV];
+      else process.env[RUN_ID_ENV] = previous;
+    }
+  });
+});

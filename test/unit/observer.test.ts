@@ -72,6 +72,24 @@ describe('TestingBotTestObserver', () => {
     }));
   });
 
+  it('lets values a test set explicitly win over the run-end report', async () => {
+    const api = fakeApi();
+    const observer = new TestingBotTestObserver(api, {
+      sessions: () => [{ sessionId: 's1', spans: 1, tests: [{ id: 'checkout', title: 'checkout', retry: 0, status: 'passed' }] }],
+      build: 'ci-build',
+      overrides: () => new Map([['s1', { success: false, build: 'from-setBuild', name: 'custom' }]]),
+    });
+    observer.onRunStart({ totalTests: 1 });
+    observer.onTestEnd(testInfo('checkout'), result('passed'));
+    await observer.onRunEnd(runEnd('passed'));
+
+    expect(api.updateTest).toHaveBeenCalledWith('s1', expect.objectContaining({
+      success: false,
+      build: 'from-setBuild',
+      name: 'custom',
+    }));
+  });
+
   it('reports failure with a compact summary of failing tests', async () => {
     const api = fakeApi();
     const observer = new TestingBotTestObserver(api, { sessions: () => [{ sessionId: 's1', spans: 0 }] });

@@ -2,9 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { setActiveDriver, testingbot } from '../../src/session-commands.js';
 import type { TestingBotDriver } from '../../src/driver.js';
 
+let recordOverride = vi.fn();
+
 function fakeDriver() {
   const executeScript = vi.fn<(script: string, ...args: unknown[]) => Promise<unknown>>(async () => undefined);
-  setActiveDriver({ executeScript, currentSessionId: () => 'sess-1' } as unknown as TestingBotDriver);
+  recordOverride = vi.fn();
+  setActiveDriver({ executeScript, recordOverride, currentSessionId: () => 'sess-1' } as unknown as TestingBotDriver);
   return executeScript;
 }
 
@@ -25,6 +28,12 @@ describe('testingbot session commands', () => {
       'tb:test-result=failed',
       'tb:test-context=tapped Order',
       'tb:break',
+    ]);
+    // Explicit values are remembered so the run-end report does not undo them.
+    expect(recordOverride.mock.calls.map((c) => c[0])).toEqual([
+      { name: 'checkout flow' },
+      { build: 'ci-42' },
+      { success: false },
     ]);
   });
 

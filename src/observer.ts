@@ -9,6 +9,7 @@ import type {
 } from '@mobilewright/protocol';
 import type { RestApiClient, TestUpdate } from './rest-api.js';
 import type { AttemptOutcome } from './test-info.js';
+import type { SessionOverride } from './run-log.js';
 
 const debug = createDebug('testingbot:observer');
 
@@ -40,6 +41,8 @@ export interface ObserverContext {
   extra?: string;
   /** Local-video requests made via startRecording({ output }). */
   recordings?(): { sessionId: string; output: string }[];
+  /** Values tests set explicitly (setName/setBuild/setResult/updateInfo); they win. */
+  overrides?(): Map<string, SessionOverride>;
 }
 
 interface TestOutcome {
@@ -130,6 +133,8 @@ export class TestingBotTestObserver implements TestObserver {
     const groups = ['mobilewright', ...(git?.branch ? [git.branch] : [])];
 
     const sessions = this.context.sessions();
+    const overrides = this.context.overrides?.() ?? new Map<string, SessionOverride>();
+    const withOverride = (sessionId: string, update: TestUpdate): TestUpdate => ({ ...update, ...overrides.get(sessionId) });
     debug('run ended (%s), reporting to %d session(s)%s', result.status, sessions.length,
       git ? ` with git ${git.commit?.slice(0, 8) ?? '?'} (${git.branch ?? 'no branch'})` : '');
     // Sessions whose every span recorded its test attempt need no heuristic.
@@ -141,7 +146,7 @@ export class TestingBotTestObserver implements TestObserver {
       const verdict = exact.get(session.sessionId);
       if (verdict) {
         try {
-          await this.api.updateTest(session.sessionId, { ...verdict, build: this.context.build, extra, groups });
+          await this.api.updateTest(session.sessionId, withOverride(session.sessionId, { ...verdict, build: this.context.build, extra, groups }));
           debug('reported %s -> exact %o', session.sessionId, verdict);
         } catch (err) {
           console.warn(`TestingBotDriver: could not report result for session ${session.sessionId}: ${String(err)}`);
@@ -157,7 +162,7 @@ export class TestingBotTestObserver implements TestObserver {
       // every session's verdict is "passed" anyway.
       const mayInheritRunVerdict = success || session.spans > 1 || sessions.length === 1;
       try {
-        await this.api.updateTest(session.sessionId, test
+        await this.api.updateTest(session.sessionId, withOverride(session.sessionId, test
           ? {
             success: !test.failed,
             name: test.title,
@@ -171,7 +176,7 @@ export class TestingBotTestObserver implements TestObserver {
             build: this.context.build,
             extra,
             groups,
-          });
+          }));
         debug('reported %s -> %s', session.sessionId, test
           ? `test "${test.title}"`
           : mayInheritRunVerdict ? `run success=${success}` : 'metadata only (verdict left untouched)');

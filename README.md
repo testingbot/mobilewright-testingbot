@@ -87,7 +87,7 @@ Device selection comes from the mobilewright project config (`use` block):
 | `deviceType` | `'real'` \| `'simulator'` \| `'emulator'` | default: virtual device |
 | `deviceName` | `/iPhone 1[45]/`, `/pixel/i` | regex, matched against TestingBot's device catalogs |
 | `osVersion` | `'17'`, `'17.4'`, `'>=16 <18'` | exact, prefix, or range expression |
-| `deviceId` | `'2241'` | pin one specific physical device (id from `GET /v1/devices`) |
+| `deviceId` | `'29'` | pin one specific physical device (id from `GET /v1/devices`); one session at a time per pinned device |
 
 Regexes and version ranges work on both real and virtual devices: real devices resolve against the live physical catalog (`/v1/devices` — idle devices preferred; if the chosen device is busy, TestingBot queues the session until it frees up), virtual ones against the simulator/emulator catalog (`/v1/browsers`, newest matching OS version wins).
 
@@ -175,11 +175,11 @@ test('checkout survives a slow network', async ({ device, screen, bundleId }) =>
 | --- | --- | --- |
 | `throttle(conditions)` | `tb:throttle` | Network conditions mid-test: `'Edge'`, `'3G'`, `'4G'`, `'airplane'`, `'disable'`, or `{ downloadSpeed, uploadSpeed, latency, loss }` (kb/s, ms). Reset automatically at the end of the test. |
 | `annotate(text)` | `tb:test-context` | Logs a step into the session's command list, so the timeline shows what the test was doing. |
-| `setName(name)` | `tb:test-name` | Names the session on the dashboard. |
-| `setBuild(build)` | `tb:test-build` | Groups the session under a build. |
+| `setName(name)` | `tb:test-name` | Names the session on the dashboard. Wins over the automatic test-name at run end. |
+| `setBuild(build)` | `tb:test-build` | Groups the session under a build. Wins over the `build` option / CI build at run end. |
 | `setTags([...])` | `tb:test-tags` | Tags the session. |
-| `setResult(passed)` | `tb:test-result` | Overrides the pass/fail verdict (the driver reports it automatically — use this only for outcomes mobilewright cannot see). |
-| `updateInfo({...})` | `tb:test-info` | Bulk update: `name`, `build`, `public`, `statusMessage`, `extra`. |
+| `setResult(passed)` | `tb:test-result` | Overrides the pass/fail verdict the driver reports at run end — use it for outcomes mobilewright cannot see. |
+| `updateInfo({...})` | `tb:test-info` | Bulk update: `name`, `build`, `public`, `statusMessage`, `extra`. `name`, `build` and `statusMessage` win over the run-end report. |
 | `breakpoint()` | `tb:break` | Pauses the session for manual inspection with a live view. Debugging only — never leave it in CI. |
 | `shell(command, args)` | `mobile: shell` | ADB shell on Android (whitelisted subset on physical devices). |
 | `execute(script, ...args)` | any | Escape hatch for any Appium or TestingBot execute-script command. |
@@ -218,11 +218,13 @@ driver: new TestingBotDriver({ tunnelIdentifier: 'my-tunnel' })
 or let the driver manage one around the run (requires Java and `npm install --save-dev testingbot-tunnel-launcher`):
 
 ```ts
-driver: new TestingBotDriver({ tunnel: true })                    // anonymous tunnel
+driver: new TestingBotDriver({ tunnel: true })                    // identifier generated per run
 driver: new TestingBotDriver({ tunnel: { identifier: 'ci-42' } }) // named tunnel
 ```
 
-The driver starts the tunnel before any device is allocated and closes it after the run.
+The driver starts the tunnel before any device is allocated and closes it after the run. TestingBot only routes mobile sessions through a tunnel they name, so with `tunnel: true` the driver generates a run-unique identifier (`mobilewright-xxxxxxxx`) and puts it in every session it starts.
+
+On the device, address your machine as **`local.testingbot.com`** instead of `localhost` (it resolves to `127.0.0.1` and goes through the tunnel; Android's Chrome and WebViews never send `localhost` to a proxy) — e.g. point the app's API base URL at `http://local.testingbot.com:3000`.
 
 ## Running in CI (GitHub Actions example)
 
@@ -250,13 +252,13 @@ jobs:
 | `TestingBot sessions must start with an app` | Declare the app in the driver's `apps` option (per platform / device type). |
 | `No TestingBot real device matches ...` / `No TestingBot simulator matches ...` | The criteria matched nothing in the catalog — check [available devices](https://testingbot.com/support/devices), loosen `osVersion`/`deviceName`. |
 | Allocation waits for minutes | The matching device is busy; TestingBot queues the session until it frees up (bounded by `allocationTimeout`). |
-| `Test timeout ... while setting up "device"` | More `workers` than your plan's parallel limit: TestingBot queues up to 2× the limit server-side and the driver waits out the rest, all inside the test-scoped device fixture. The driver warns with your plan's number — set `workers` to at most that, or raise the mobilewright `timeout`. |
+| `device allocation timed out` (mobilewright 1.x) / `Test timeout ... while setting up "device"` (0.0.x) | More `workers` than your plan's parallel limit: TestingBot queues up to 2× the limit server-side and the rest wait for a free slot. The driver warns with your plan's number — set `workers` to at most that, or raise `use.allocationTimeout` (1.x, default 15 min) / the test `timeout` (0.0.x). |
 | `... is a simulator-only build and cannot be installed on a real device` | Build a test-signed `.ipa` for `deviceType: 'real'` projects. |
 | `"..." is not installed on this device` | The config's `bundleId` is not the package id of the build in `apps` (check with `aapt2 dump packagename app.apk`), or a stale `bundleId`/env override is in play. |
 | `cannot install "..." mid-session` | TestingBot has no mid-session installs — every app in `installApps` must also be listed in the driver's `apps` option (first entry = app under test, the rest install as helper apps). |
 | Modifier chords fail on iOS | XCUITest cannot hold modifier keys; chords are Android-only (`clearText()` handles iOS differently). |
 | Sessions show the run summary instead of a test name | The session hosted several tests; `sessionPerTest: true` gives each test its own session. |
-| An iOS project never gets a device in a mixed Android + iOS run | mobilewright's pool keeps idle slots of the other platform. Run each platform in its own `mobilewright test --project ...` invocation, or raise `workers`. |
+| An iOS project never gets a device in a mixed Android + iOS run | mobilewright's pool keeps idle slots of the other platform and the waiting test never times out. Run each platform in its own `mobilewright test --project ...` invocation, or raise `workers`. |
 | `toBeVisible()` fails on iOS for an element that is on screen | XCUITest reports elements drawn under a sibling as invisible. Set `visibility: 'bounds'`. |
 | A session shows no pass/fail at all | The driver could not tell which test ran in it and declined to guess. Run with `DEBUG=testingbot:observer` — it logs the session id and why. |
 | `DEBUG=testingbot:*` | Prints every allocation, hub command, upload, and report the driver performs. |
@@ -279,9 +281,9 @@ jobs:
 ## Current limitations
 
 - One TestingBot session may host several mobilewright tests unless `sessionPerTest: true`; a multi-test session keeps one name and fails if any test on it failed.
-- **Run Android and iOS projects in separate invocations** (`--project android`, then `--project ios`) unless `workers` exceeds the number of projects. mobilewright's device pool never evicts an idle slot of one platform to make room for the other, so with every slot holding an Android session an iOS test waits until it times out.
-- Modifier key chords (`pressKeys(['ctrl+a'])`) work on Android only — XCUITest cannot hold modifier keys.
-- `pressButton` on iOS supports `HOME`, `VOLUME_UP`, `VOLUME_DOWN`, and `BACK` (performed as the system left-edge swipe, so `screen.goBack()` works in navigation stacks); `listApps()` reports the foreground app only.
+- **Run Android and iOS projects in separate invocations** (`--project android`, then `--project ios`) unless `workers` exceeds the number of projects. mobilewright's device pool never evicts an idle slot of one platform to make room for the other, so with every slot holding an Android session an iOS test waits indefinitely (mobilewright 1.1 starts the allocation timeout only once an allocation begins). With the default `workers: 1`, any config mixing platforms hits this.
+- Modifier key chords (driver-level `pressKeys(['ctrl+a'])`, not exposed by mobilewright 1.x's public API) work on Android only — XCUITest cannot hold modifier keys.
+- `pressButton` on iOS supports `HOME`, `VOLUME_UP`, `VOLUME_DOWN` (real devices only — simulators reject the volume buttons), and `BACK` (performed as the system left-edge swipe, so `screen.goBack()` works in navigation stacks); `listApps()` reports the foreground app only.
 - Screenshots are always PNG. `locator.screenshot()` is cropped to the element and `screenshot({ scale })` downscales. `applyDeviceSettings` turns Android animations off best-effort via `mobile: shell` (a no-op on iOS).
 - `setGeolocation` needs the platform driver's location extension to be available: emulators and simulators always are, real devices depend on the OS version TestingBot's Appium build supports (iOS 17+ for XCUITest).
 - `setFoldState` (protocol 0.0.62) throws: Appium has no hinge control for TestingBot's foldables.

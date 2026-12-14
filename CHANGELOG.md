@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+Fixes found by running every example in the TestingBot documentation
+against the live grid.
+
+### Fixed
+- **`deviceId` pins never ran a test.** mobilewright's pool grants a slot only
+  when `slot.deviceId === criteria.deviceId`, but the slot carried the session
+  UUID, so the test waited forever on an allocated device. A pinned slot now
+  carries the catalog id and the session is looked up from it (in every
+  process); a second slot for the same pinned device waits for the pool
+  instead of queueing at the hub behind the run's own session.
+- **`tunnel: true` did not route any traffic.** TestingBot only routes mobile
+  sessions through a tunnel they name; the driver now generates a run-unique
+  identifier for an anonymous tunnel and passes it to workers.
+- **Helper apps failed on Android** with `'otherApps' must be of type string`:
+  UiAutomator2 takes a JSON-array string. Helper apps are also sent as storage
+  download URLs, since the hub resolves `tb://` only for `appium:app`.
+- **`device.goto()` / `openUrl()` failed on Android** with `URI and package
+  arguments are required`. Android now opens URLs with a VIEW intent
+  (`am start`), falling back to `mobile: deepLink` with a package.
+- **`setResult()`, `setBuild()`, `setName()` and `updateInfo()` were undone at
+  run end** by the automatic report. Values a test sets explicitly now win.
+- **Concurrent runs from one directory reported to each other's sessions**:
+  the shared run file was keyed by cwd. It is now keyed by a per-run id the
+  coordinator hands to its workers.
+
 ## 0.8.0 — 2026-12-02
 
 Supports mobilewright 1.0 (`@mobilewright/protocol` 1.0.0).

@@ -233,6 +233,16 @@ export class FakeHub {
         sim_only: false,
       });
     }
+    const deviceMatch = path.match(/^\/v1\/devices\/(\d+)$/);
+    if (deviceMatch) {
+      const all: Record<string, unknown>[] = [
+        { id: 2, name: 'Pixel', platform_name: 'Android', version: '7.1' },
+        { id: 1, name: 'Pixel 8', platform_name: 'Android', version: '14' },
+        { id: 3, name: 'iPhone 15', platform_name: 'iOS', version: '17.4' },
+      ];
+      const device = all.find((d) => String(d['id']) === deviceMatch[1]);
+      return device ? rest(device) : rest({ error: 'not found' }, 404);
+    }
     if (path === '/v1/devices/available' || path === '/v1/devices') {
       return rest({
         devices: [

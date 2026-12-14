@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appsForCriteria, buildCapabilities } from '../../src/capabilities.js';
-import { resolveOptions } from '../../src/options.js';
+import { resolveOptions, TUNNEL_ID_ENV } from '../../src/options.js';
 
 const options = resolveOptions({ key: 'k', secret: 's' });
 
@@ -70,7 +70,12 @@ describe('buildCapabilities', () => {
     const caps = buildCapabilities({ platform: 'android' }, options, undefined,
       ['tb://main', 'tb://helper', 'tb://mock']);
     expect(caps.alwaysMatch['appium:app']).toBe('tb://main');
-    expect(caps.alwaysMatch['appium:otherApps']).toEqual(['tb://helper', 'tb://mock']);
+    // UiAutomator2 only accepts a string (a JSON array of apps)...
+    expect(caps.alwaysMatch['appium:otherApps']).toBe('["tb://helper","tb://mock"]');
+    // ...while TestingBot's real-iOS re-signing iterates an array.
+    const ios = buildCapabilities({ platform: 'ios', deviceType: 'real' }, options, undefined,
+      ['tb://main', 'tb://helper']);
+    expect(ios.alwaysMatch['appium:otherApps']).toEqual(['tb://helper']);
     // A single app must not add an empty otherApps list.
     const single = buildCapabilities({ platform: 'android' }, options, undefined, ['tb://main']);
     expect(single.alwaysMatch['appium:otherApps']).toBeUndefined();
@@ -123,6 +128,14 @@ describe('buildCapabilities', () => {
     const plain = resolveOptions({ key: 'k', secret: 's', tunnel: true });
     expect(plain.tunnel).toEqual({});
     expect(plain.tunnelIdentifier).toBeUndefined();
+    // Workers pick up the identifier the coordinator generated for `tunnel: true`.
+    process.env[TUNNEL_ID_ENV] = 'mobilewright-abc';
+    try {
+      expect(resolveOptions({ key: 'k', secret: 's', tunnel: true }).tunnelIdentifier).toBe('mobilewright-abc');
+      expect(resolveOptions({ key: 'k', secret: 's' }).tunnelIdentifier).toBeUndefined();
+    } finally {
+      delete process.env[TUNNEL_ID_ENV];
+    }
   });
 
   it('maps popup-handling options to the right platform only', () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import createDebug from 'debug';
 import {
@@ -42,10 +43,10 @@ import { SessionNotActiveError, toAllocationError, withAllocationContext } from 
 import { Keepalive } from './keepalive.js';
 import { parseChord, toAndroidKeyPress, toW3CKeyActions, typeTextActions } from './keys.js';
 import { TestingBotTestObserver } from './observer.js';
-import { requireCredentials, resolveOptions, type ResolvedOptions, type TestingBotDriverOptions } from './options.js';
+import { requireCredentials, resolveOptions, TUNNEL_ID_ENV, type ResolvedOptions, type TestingBotDriverOptions } from './options.js';
 import { RestApiClient, type UserInfo } from './rest-api.js';
 import { transformPng } from './png.js';
-import { RunLog } from './run-log.js';
+import { RUN_ID_ENV, RunLog, type SessionOverride } from './run-log.js';
 import { attemptName, attemptOutcome, currentTestInfo } from './test-info.js';
 import { exactVerdict } from './observer.js';
 import { setActiveDriver, type ThrottlePreset, type ThrottleProfile } from './session-commands.js';
@@ -153,6 +154,8 @@ export class TestingBotDriver implements MobilewrightDriver {
    *  before onRunEnd fires (which, with Playwright's teardown ordering, is
    *  all of them). */
   private readonly everAllocated = new Map<string, AllocatedSession>();
+  /** Pool device id -> session id, for slots pinned with `deviceId` (coordinator). */
+  private readonly aliasedSessions = new Map<string, string>();
   /** Refcount of real-device names pinned by in-flight/live allocations. */
   private readonly pinCounts = new Map<string, number>();
   /** The session this instance is connected to (worker process). */
@@ -190,6 +193,7 @@ export class TestingBotDriver implements MobilewrightDriver {
         build: this.options.build,
         extra: this.options.extra,
         recordings: () => this.runLog.recordings(),
+        overrides: () => this.runLog.overrides(),
       });
   }
 
@@ -197,10 +201,20 @@ export class TestingBotDriver implements MobilewrightDriver {
 
   async prepare(): Promise<void> {
     requireCredentials(this.options);
-    this.runLog.truncate(); // drop session/app records from any previous run
+    // A fresh run id gives this run its own run file (worker processes inherit
+    // the variable), so concurrent runs from one directory stay apart.
+    process.env[RUN_ID_ENV] = randomUUID();
+    this.runLog.truncate();
     this.userInfo = await this.api.getUser();
     debug('credentials verified against %s (plan %s, parallel %s vm / %s device)',
       this.options.apiUrl, this.userInfo.plan, this.userInfo.max_concurrent, this.userInfo.max_concurrent_mobile);
+    if (this.options.tunnel && !this.options.tunnelIdentifier) {
+      // The hub only routes mobile sessions through a tunnel they name, so an
+      // anonymous `tunnel: true` gets a run-unique identifier. Workers inherit
+      // it through the environment for the sessions they start themselves.
+      this.options.tunnelIdentifier = `mobilewright-${randomUUID().slice(0, 8)}`;
+      process.env[TUNNEL_ID_ENV] = this.options.tunnelIdentifier;
+    }
     await this.tunnel.start(this.options);
   }
 
@@ -247,6 +261,12 @@ export class TestingBotDriver implements MobilewrightDriver {
     let pinned: PinnedDevice | undefined;
     let reservedName: string | undefined;
     if (criteria.deviceId) {
+      if (this.aliasedSessions.has(criteria.deviceId)) {
+        // One physical device: a second slot for it can only be served once
+        // the first is released — hand back to the pool instead of queueing
+        // at the hub behind our own session.
+        throw new NoDeviceAvailableError(`device ${criteria.deviceId} is already held by this run`);
+      }
       pinned = await this.catalog.resolveDeviceId(criteria.deviceId);
     } else if (criteria.deviceType === 'real') {
       // pickRealDevice increments pinCounts synchronously before returning,
@@ -263,13 +283,7 @@ export class TestingBotDriver implements MobilewrightDriver {
 
     // TestingBot sessions must start with an app — resolve and upload the
     // configured one now so it can ride along in the allocation caps.
-    const configuredApps = appsForCriteria(criteria, this.options.apps);
-    const appUrls: string[] = [];
-    for (const app of configuredApps) {
-      appUrls.push(isRemoteApp(app)
-        ? app
-        : (await this.storage.ensureUploaded(app, criteria.deviceType)).app_url);
-    }
+    const appUrls = await this.resolveAppUrls(criteria);
     if (appUrls.length && this.options.sessionPerTest && criteria.platform) {
       // Workers rotating sessions per test reuse these uploads instead of
       // re-uploading the binaries once per worker process.
@@ -333,15 +347,25 @@ export class TestingBotDriver implements MobilewrightDriver {
     };
     this.allocated.set(sessionId, session);
     this.everAllocated.set(sessionId, session);
+    // mobilewright's pool matches a `deviceId` criterion against the slot's
+    // deviceId, so a pinned slot must carry the catalog id, not the session
+    // UUID — otherwise no test is ever granted the slot. The alias lets every
+    // process find the session behind it.
+    const poolDeviceId = criteria.deviceId ?? sessionId;
+    if (poolDeviceId !== sessionId) {
+      this.aliasedSessions.set(poolDeviceId, sessionId);
+      this.runLog.append({ type: 'alias', poolDeviceId, sessionId });
+    }
     if (this.options.sessionPerTest) {
       // Workers rotating sessions on this slot need its device filter, which
       // mobilewright's connect() does not forward.
       this.runLog.append({
         type: 'slot',
-        deviceId: sessionId,
+        deviceId: poolDeviceId,
         deviceType: criteria.deviceType,
         osVersion: criteria.osVersion,
         deviceNamePattern: criteria.deviceNamePattern,
+        ...(criteria.deviceId ? { pinnedDeviceId: criteria.deviceId } : {}),
       });
     }
     this.keepalive.start(sessionId);
@@ -349,7 +373,7 @@ export class TestingBotDriver implements MobilewrightDriver {
       sessionId, session.deviceName, session.osVersion, sessionId);
 
     return {
-      deviceId: sessionId,
+      deviceId: poolDeviceId,
       platform,
       driver: 'testingbot',
       model: session.deviceName,
@@ -358,7 +382,9 @@ export class TestingBotDriver implements MobilewrightDriver {
     };
   }
 
-  async release(deviceId: string): Promise<void> {
+  async release(poolDeviceId: string): Promise<void> {
+    const deviceId = this.aliasedSessions.get(poolDeviceId) ?? poolDeviceId;
+    this.aliasedSessions.delete(poolDeviceId);
     this.keepalive.stop(deviceId);
     const session = this.allocated.get(deviceId);
     this.allocated.delete(deviceId);
@@ -379,6 +405,7 @@ export class TestingBotDriver implements MobilewrightDriver {
       if (session.pinnedName) this.unpin(session.pinnedName);
     }
     this.allocated.clear();
+    this.aliasedSessions.clear();
     await Promise.all(leftover.map((id) =>
       this.hub.deleteSession(id).catch(() => this.api.stopTest(id).catch(() => { })),
     ));
@@ -398,13 +425,16 @@ export class TestingBotDriver implements MobilewrightDriver {
     }
     const timeout = config.timeout ?? this.options.commandTimeout;
 
+    // A `deviceId` pin hands the pool the catalog id; find its session.
+    const slotSessionId = this.runLog.sessionFor(poolDeviceId);
+
     if (!this.options.sessionPerTest) {
       // Liveness probe — also validates the id belongs to a live TB session.
-      await this.hub.get(poolDeviceId, '/orientation', { timeout });
-      this.active = { sessionId: poolDeviceId, platform: config.platform, deviceType: config.deviceType, connectedAt: Date.now() };
+      await this.hub.get(slotSessionId, '/orientation', { timeout });
+      this.active = { sessionId: slotSessionId, platform: config.platform, deviceType: config.deviceType, connectedAt: Date.now() };
       setActiveDriver(this);
-      this.annotateTest(poolDeviceId);
-      debug('connected to session %s', poolDeviceId);
+      this.annotateTest(slotSessionId);
+      debug('connected to session %s', slotSessionId);
       return { deviceId: poolDeviceId, platform: config.platform };
     }
 
@@ -416,8 +446,8 @@ export class TestingBotDriver implements MobilewrightDriver {
     let sessionId: string | undefined;
     if (!this.rotatedDeviceIds.has(poolDeviceId)) {
       try {
-        await this.hub.get(poolDeviceId, '/orientation', { timeout });
-        sessionId = poolDeviceId;
+        await this.hub.get(slotSessionId, '/orientation', { timeout });
+        sessionId = slotSessionId;
       } catch {
         debug('slot %s has no live session, starting a fresh one', poolDeviceId);
       }
@@ -467,7 +497,8 @@ export class TestingBotDriver implements MobilewrightDriver {
     if (this.options.sessionPerTest && outcome && this.options.testResults !== 'off') {
       // This session hosted exactly this attempt: report its verdict now, while
       // the session is alive, instead of relying on the run-end observer alone.
-      await this.api.updateTest(session.sessionId, exactVerdict([outcome])).catch((err) => {
+      const update = { ...exactVerdict([outcome]), ...this.runLog.overrides().get(session.sessionId) };
+      await this.api.updateTest(session.sessionId, update).catch((err) => {
         debug('could not report verdict for %s: %s', session.sessionId, err);
       });
     }
@@ -483,6 +514,33 @@ export class TestingBotDriver implements MobilewrightDriver {
     await this.hub.deleteSession(session.sessionId)
       .catch(() => this.api.stopTest(session.sessionId).catch(() => { }));
     debug('ended per-test session %s', session.sessionId);
+  }
+
+  /**
+   * The configured apps for an allocation as session-ready URLs: local files
+   * are uploaded (tb://). Helper apps (every entry after the first) become
+   * download URLs, because the hub resolves tb:// only for the app under test.
+   */
+  private async resolveAppUrls(criteria: Pick<AllocationCriteria, 'platform' | 'deviceType'>): Promise<string[]> {
+    const urls: string[] = [];
+    for (const [index, app] of appsForCriteria(criteria, this.options.apps).entries()) {
+      let url = isRemoteApp(app) ? app : (await this.storage.ensureUploaded(app, criteria.deviceType)).app_url;
+      if (index > 0 && url.startsWith('tb://')) {
+        const entry = await this.api.getStorageEntry(url);
+        if (!entry.url) throw new Error(`TestingBotDriver: storage entry ${url} has no download URL for the helper app "${app}".`);
+        url = entry.url;
+      }
+      urls.push(url);
+    }
+    return urls;
+  }
+
+  /**
+   * Remember a value a test set explicitly (testingbot.setName, ...), so the
+   * run-end report does not overwrite it. @internal
+   */
+  recordOverride(fields: SessionOverride): void {
+    this.runLog.append({ type: 'override', sessionId: this.session().sessionId, ...fields });
   }
 
   /** Create a new hub session for this slot from the connect() config. */
@@ -502,21 +560,16 @@ export class TestingBotDriver implements MobilewrightDriver {
       deviceNamePattern: configName ?? slot?.deviceNamePattern,
     };
     let pinned: PinnedDevice | undefined;
-    if (criteria.deviceType === 'real') {
+    if (slot?.pinnedDeviceId) {
+      pinned = await this.catalog.resolveDeviceId(slot.pinnedDeviceId);
+    } else if (criteria.deviceType === 'real') {
       pinned = await this.catalog.pickRealDevice(criteria, this.pinCounts);
     } else if (criteria.osVersion || criteria.deviceNamePattern) {
       pinned = await this.catalog.pickVirtualDevice(criteria);
     }
     // Prefer the app the coordinator already uploaded for this platform.
     let appUrls = criteria.platform ? this.runLog.appUrlsFor(criteria.platform, criteria.deviceType) : undefined;
-    if (!appUrls?.length) {
-      appUrls = [];
-      for (const app of appsForCriteria(criteria, this.options.apps)) {
-        appUrls.push(isRemoteApp(app)
-          ? app
-          : (await this.storage.ensureUploaded(app, criteria.deviceType)).app_url);
-      }
-    }
+    if (!appUrls?.length) appUrls = await this.resolveAppUrls(criteria);
     const capabilities = buildCapabilities(criteria, this.options, pinned, appUrls);
     const { sessionId, capabilities: caps } = await this.hub.newSession(capabilities, { timeout: this.options.allocationTimeout });
     this.runLog.append({ type: 'session', sessionId });
@@ -1032,7 +1085,20 @@ export class TestingBotDriver implements MobilewrightDriver {
   async openUrl(url: string): Promise<void> {
     const { sessionId, platform } = this.session();
     if (platform === 'android') {
-      await this.hub.execute(sessionId, 'mobile: deepLink', [{ url }]);
+      // UiAutomator2's deepLink requires a target package. A VIEW intent lets
+      // Android pick the handler instead (browser, or the app for its own
+      // links), like opening the link on the device would.
+      try {
+        await this.hub.execute(sessionId, 'mobile: shell', [{
+          command: 'am',
+          args: ['start', '-a', 'android.intent.action.VIEW', '-d', shellQuote(url)],
+        }]);
+        return;
+      } catch (err) {
+        debug('am start for %s failed (%s), falling back to deepLink', url, err);
+      }
+      const pkg = /^https?:/i.test(url) ? 'com.android.chrome' : (await this.getForegroundApp()).bundleId;
+      await this.hub.execute(sessionId, 'mobile: deepLink', [{ url, package: pkg }]);
       return;
     }
     // XCUITest has no universal deep-link command; Safari via the WebDriver
@@ -1171,4 +1237,9 @@ function findFocused(nodes: ViewNode[]): ViewNode | undefined {
     if (inChildren) return inChildren;
   }
   return undefined;
+}
+
+/** Single-quote a value for the device shell (adb joins shell args with spaces). */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
