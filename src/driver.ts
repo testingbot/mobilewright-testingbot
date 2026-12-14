@@ -39,12 +39,12 @@ import {
 import { AppStorage } from './app-storage.js';
 import { appsForCriteria, buildCapabilities, type PinnedDevice } from './capabilities.js';
 import { DeviceCatalog } from './device-catalog.js';
-import { SessionNotActiveError, toAllocationError, withAllocationContext } from './errors.js';
+import { RestApiError, SessionNotActiveError, toAllocationError, withAllocationContext } from './errors.js';
 import { Keepalive } from './keepalive.js';
 import { parseChord, toAndroidKeyPress, toW3CKeyActions, typeTextActions } from './keys.js';
 import { TestingBotTestObserver } from './observer.js';
 import { requireCredentials, resolveOptions, TUNNEL_ID_ENV, type ResolvedOptions, type TestingBotDriverOptions } from './options.js';
-import { RestApiClient, type UserInfo } from './rest-api.js';
+import { RestApiClient, type SessionResult, type UserInfo } from './rest-api.js';
 import { transformPng } from './png.js';
 import { RUN_ID_ENV, RunLog, type SessionOverride } from './run-log.js';
 import { attemptName, attemptOutcome, currentTestInfo } from './test-info.js';
@@ -162,6 +162,8 @@ export class TestingBotDriver implements MobilewrightDriver {
   private readonly everAllocated = new Map<string, AllocatedSession>();
   /** Pool device id -> session id, for slots pinned with `deviceId` (coordinator). */
   private readonly aliasedSessions = new Map<string, string>();
+  /** Set once the API answered that it has no per-test results endpoint. */
+  private sessionResultsUnsupported = false;
   /** Refcount of real-device names pinned by in-flight/live allocations. */
   private readonly pinCounts = new Map<string, number>();
   /** The session this instance is connected to (worker process). */
@@ -514,6 +516,15 @@ export class TestingBotDriver implements MobilewrightDriver {
         debug('could not report verdict for %s: %s', session.sessionId, err);
       });
     }
+    if (!this.options.sessionPerTest && info && outcome && this.options.testResults !== 'off') {
+      await this.reportSessionResult(session.sessionId, {
+        name: attemptName(info),
+        status: outcome.status,
+        ...(outcome.error ? { statusMessage: outcome.error } : {}),
+        durationMs: Date.now() - session.connectedAt,
+        retry: outcome.retry,
+      });
+    }
     if (!this.options.sessionPerTest) {
       // Soft detach only: the pool re-grants this slot to the next test and
       // ends the session via release(). A pooled session that hosted exactly
@@ -548,6 +559,25 @@ export class TestingBotDriver implements MobilewrightDriver {
       urls.push(url);
     }
     return urls;
+  }
+
+  /**
+   * List this test under the pooled session it ran in, so the session's
+   * dashboard page shows each test with its own verdict and video position.
+   * A server without the endpoint (404) is not asked again in this process.
+   */
+  private async reportSessionResult(sessionId: string, result: SessionResult): Promise<void> {
+    if (this.sessionResultsUnsupported) return;
+    try {
+      await this.api.reportSessionResult(sessionId, result);
+    } catch (err) {
+      // 404 without "Could not find test": the server has no results
+      // endpoint (or it is switched off), not a missing session.
+      if (err instanceof RestApiError && err.httpStatus === 404 && !/could not find test/i.test(err.message)) {
+        this.sessionResultsUnsupported = true;
+      }
+      debug('could not report "%s" in session %s: %s', result.name, sessionId, err);
+    }
   }
 
   /**

@@ -13,6 +13,10 @@ against the live grid.
 - **Mid-session installs.** `installApp()` with an app the session did not
   start with uploads it (local file) and installs it through `mobile:
   installApp`; TestingBot re-signs it on real iOS devices.
+- **Each test of a pooled session on the dashboard.** As a test ends, the
+  driver records it under the session it ran in (`POST /v1/tests/:id/results`:
+  name, verdict, error, duration), and the session's page lists it with a
+  link into the video. Servers without the endpoint are asked once per run.
 - **`listApps()` lists installed apps**: `pm list packages -3` on Android,
   `mobile: listApps` on real iOS, without TestingBot's own tooling. iOS
   simulators still report the foreground app.
